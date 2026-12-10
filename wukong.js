@@ -600,9 +600,10 @@ export function buildGoldenTrailAndSeals({ scene, paper, spiral }) {
     const nx = Math.cos(s.heading) * side * 0.96;
     const nz = -Math.sin(s.heading) * side * 0.96;
     const card = makeCard(cloudPts, { materials: cloudPrint, thickness: 0.045 });
+    const yaw = (side * 0.22);
     const h = hinge(card, {
       at: new THREE.Vector3(s.x + nx, TILE_TOP_Y + 0.02, s.z + nz),
-      yaw: (side * 0.22),
+      yaw,
       open: 0,
       size: 0.18,
       flat: -Math.PI / 2 + 0.02,
@@ -610,7 +611,15 @@ export function buildGoldenTrailAndSeals({ scene, paper, spiral }) {
     });
     h.group.visible = false;
     group.add(h.group);
-    cloudTabs.push({ h, dMid, triggered: false });
+    const ux = Math.cos(yaw), uz = -Math.sin(yaw);
+    cloudTabs.push({
+      h, dMid, triggered: false,
+      obb: {
+        cx: s.x + nx, cz: s.z + nz,
+        ux, uz, fx: -uz, fz: ux,
+        hx: 0.82, hz: 0.14, maxY: TILE_TOP_Y + 0.95,
+      },
+    });
   }
 
   // C. 九枚【通关文牒朱印金帖】(Accordion Pass-Scroll Stamp Plinths)
@@ -659,9 +668,10 @@ export function buildGoldenTrailAndSeals({ scene, paper, spiral }) {
     });
 
     // 文牒立于互动广场前侧，微向镜头倾斜 (-0.28 rad = ~74° 立体牌座角)，既如通关文牒折册般典雅，又从高俯角全景清晰可读！
+    const yaw = (idx % 2 ? -0.14 : 0.14);
     const h = hinge(scrollCard, {
       at: new THREE.Vector3(sp.sealX, TILE_TOP_Y + 0.025, sp.sealZ),
-      yaw: (idx % 2 ? -0.14 : 0.14),
+      yaw,
       open: 0,
       size: 0.28,
       flat: -Math.PI / 2 + 0.02,
@@ -669,7 +679,18 @@ export function buildGoldenTrailAndSeals({ scene, paper, spiral }) {
     });
     h.group.visible = false;
     group.add(h.group);
-    return { h, triggered: false, worldId: idx };
+    const ux = Math.cos(yaw), uz = -Math.sin(yaw);
+    const fx = -uz, fz = ux;
+    // 文牒卡宽 2.2，高 2.35，后仰 -0.26 rad -> 水平投影深度约 0.65 (中心向 -F 偏移 0.30)
+    const obb = {
+      cx: sp.sealX - fx * 0.28,
+      cz: sp.sealZ - fz * 0.28,
+      ux, uz, fx, fz,
+      hx: 1.16,
+      hz: 0.38,
+      maxY: TILE_TOP_Y + 2.35,
+    };
+    return { h, triggered: false, worldId: idx, obb };
   });
 
   // D. 自由漫游模式专属【动态鎏金祥云足迹池】(玩家自由操控大圣走向任意方向时实时铺展金色祥云纹！)

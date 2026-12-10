@@ -423,15 +423,23 @@ export function buildAllNineWorlds({ scene, paper, spiral, schedule, glowing }) 
     const { tileGroup, skirtMesh } = board;
     scene.add(tileGroup);
 
-    // 路径走廊与仙灵/通关文牒净空判断 (保证大圣匀速走过时与任何立体纸片保持安全距离，零穿模！)
+    // 路径走廊、仙灵/通关文牒以及自由漫游四向跨格通道净空判断 (确保 100% 实体防穿模碰撞开启后，九宫格任意相邻世界间均有宽敞通道！)
     const isClear = (lx, lz, radius = 1.4) => {
       const wx = wDef.cx + lx, wz = wDef.cz + lz;
       if (Math.abs(lx) > SAFE_INNER - 0.6 || Math.abs(lz) > SAFE_INNER - 0.6) return false;
-      if (spiral.distToPath(wx, wz) < radius + 1.05) return false;
-      if (Math.hypot(wx - sp.spiritX, wz - sp.spiritZ) < radius + 1.25) return false;
-      if (Math.hypot(wx - sp.sealX, wz - sp.sealZ) < radius + 1.35) return false;
+      if (spiral.distToPath(wx, wz) < radius + 1.25) return false;
+      if (Math.hypot(wx - sp.spiritX, wz - sp.spiritZ) < radius + 1.45) return false;
+      if (Math.hypot(wx - sp.sealX, wz - sp.sealZ) < radius + 1.55) return false;
+      // 九宫格内部东西向连接御道 (z ∈ [0.2, 4.6] 前庭贯通走廊)
+      if (wDef.gx > -1 && lx < -5.2 && lz > -0.2 - radius && lz < 4.8 + radius) return false;
+      if (wDef.gx < 1  && lx > +5.2 && lz > -0.2 - radius && lz < 4.8 + radius) return false;
+      // 九宫格内部南北向连接关口 (东侧山道 x ∈ [7.2, 10.8] 与中轴南门 x ∈ [-2.0, 2.0])
+      if (wDef.gz > -1 && lz < -4.2 && lx > 6.6 - radius && lx < 11.2) return false;
+      if (wDef.gz < 1  && lz > +4.2 && ((lx > 6.6 - radius && lx < 11.2) || Math.abs(lx) < 1.9 + radius)) return false;
       return true;
     };
+
+    const tileObstacles = [];
 
     // 通用部件挂载器：自动解算向内折防穿帮 + 叠放高度分层 + 赋予弹性铰链
     const addPiece = ({
@@ -440,10 +448,10 @@ export function buildAllNineWorlds({ scene, paper, spiral, schedule, glowing }) 
       height = null, halfW = null, extraDepth = 0, allowForwardFold = true,
       sway = 0, level = false, forcePlace = false, glow = false, name = '',
     }) => {
-      if (!forcePlace && !isClear(lx, lz, (halfW || 1.2) * scale * 0.55)) return null;
       const box = pts ? P2.bbox(pts) : { w: (halfW || 2) * 2, h: height || 4 };
       const effH = (height || box.h) * scale;
       const effHalfW = ((halfW || box.w / 2) + (cross ? 0.35 : 0)) * scale;
+      if (!forcePlace && !isClear(lx, lz, effHalfW * 0.72)) return null;
 
       // 默认朝向：单卡朝南微偏 (±12°)，十字插片转 ~36° 让两面皆饱满可见且永不侧刃成细线！
       let useYaw = yaw;
@@ -498,24 +506,15 @@ export function buildAllNineWorlds({ scene, paper, spiral, schedule, glowing }) 
       h.swayAmp = sway;
       h.lx = solved.lx;
       h.lz = solved.lz;
+      h.yaw = solved.yaw;
+      h.effHalfW = effHalfW;
+      h.isCross = !!cross;
+      h.isVolume = !!node && allowForwardFold !== false;
       h.foldBox = solved.box;
       tileGroup.add(h.group);
       tileHinges.push(h);
-
-      // 记录漫游模式防穿模碰撞圆 (仅对实体落地的建筑/主峰/树干记录紧凑碰撞半径，保留宽敞前庭步道)
-      const colR = node
-        ? clamp(Math.min(effHalfW, (extraDepth || effHalfW)) * 0.62, 0.75, 2.65)
-        : (forcePlace ? clamp(effHalfW * 0.36, 0.65, 1.85) : clamp(effHalfW * 0.22, 0.35, 0.72));
-      tileObstacles.push({
-        wx: wDef.cx + solved.lx,
-        wz: wDef.cz + solved.lz,
-        r: colR,
-        tileId: tid,
-      });
       return h;
     };
-
-    const tileObstacles = [];
 
     // 2. 填充当前世界的定制主地标建筑、山峦叠嶂、特色植被与群落道具
     populateWorld(tid, { rng, paper, addPiece, glowing });
@@ -534,6 +533,81 @@ export function buildAllNineWorlds({ scene, paper, spiral, schedule, glowing }) 
       forcePlace: true,
       name: `spirit-hinge-${tid}`,
     });
+    if (spiritHinge) spiritHinge.isVolume = false;
+
+    // 4. 基于弹立态 (p = 1) 真实三维网格顶点，提取每一件纸艺结构的精确 2D 有向包围盒 (OBB)，彻底杜绝任何穿模！
+    tileGroup.position.set(wDef.cx, TILE_TOP_Y, wDef.cz);
+    for (const h of tileHinges) h.reset(1);
+    tileGroup.updateMatrixWorld(true);
+    const _v = new THREE.Vector3();
+
+    const measureGroupOBB = (rootObj, ux, uz, yLimit = Infinity, pad = 0.06) => {
+      const fx = -uz, fz = ux;
+      let uMin = Infinity, uMax = -Infinity, fMin = Infinity, fMax = -Infinity, maxY = TILE_TOP_Y;
+      let count = 0;
+      rootObj.traverse((m) => {
+        if (!m.isMesh || !m.geometry?.attributes?.position) return;
+        const pos = m.geometry.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          _v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+          if (_v.y > maxY) maxY = _v.y;
+          if (_v.y > yLimit) continue;
+          const u = _v.x * ux + _v.z * uz;
+          const f = _v.x * fx + _v.z * fz;
+          if (u < uMin) uMin = u;
+          if (u > uMax) uMax = u;
+          if (f < fMin) fMin = f;
+          if (f > fMax) fMax = f;
+          count++;
+        }
+      });
+      if (!count) return null;
+      const uMid = 0.5 * (uMin + uMax), fMid = 0.5 * (fMin + fMax);
+      return {
+        cx: uMid * ux + fMid * fx,
+        cz: uMid * uz + fMid * fz,
+        ux, uz, fx, fz,
+        hx: 0.5 * (uMax - uMin) + pad,
+        hz: 0.5 * (fMax - fMin) + pad,
+        maxY,
+        tileId: tid,
+      };
+    };
+
+    for (const h of tileHinges) {
+      const yaw = h.yaw || 0;
+      const hUx = Math.cos(yaw), hUz = -Math.sin(yaw);
+      if (h.isVolume) {
+        // 3D 折叠建筑 (殿宇、宝塔、楼阁、栈桥)：提取覆盖全部墙面与屋檐的实心有向矩形块，杜绝钻入空腔或穿檐！
+        const obb = measureGroupOBB(h.group, hUx, hUz, Infinity, 0.10);
+        if (obb) tileObstacles.push(obb);
+      } else if (h.isCross) {
+        // 十字插片仙树/松树/真火：分别提取两个正交插片真实卡面 OBB + 中心树冠防夹角实心核
+        const meshes = [];
+        h.group.traverse((m) => { if (m.isMesh && m.geometry?.attributes?.position) meshes.push(m); });
+        let coreCx = wDef.cx + h.lx, coreCz = wDef.cz + h.lz, maxY = TILE_TOP_Y + 4;
+        for (const m of meshes) {
+          const e = m.matrixWorld.elements;
+          const len = Math.hypot(e[0], e[2]);
+          const mux = len > 1e-4 ? e[0] / len : hUx;
+          const muz = len > 1e-4 ? e[2] / len : hUz;
+          const obb = measureGroupOBB(m, mux, muz, TILE_TOP_Y + 5.2, 0.08);
+          if (obb) {
+            tileObstacles.push(obb);
+            coreCx = obb.cx; coreCz = obb.cz; maxY = Math.max(maxY, obb.maxY);
+          }
+        }
+        const coreH = Math.max(0.45, h.effHalfW * 0.52);
+        tileObstacles.push({
+          cx: coreCx, cz: coreCz, ux: hUx, uz: hUz, fx: -hUz, fz: hUx,
+          hx: coreH, hz: coreH, maxY, tileId: tid,
+        });
+      } else {
+        // 单张/扇对立体卡 (山峰、拱门、花丛、云帆、神兽)：提取完整宽度 [-halfW, +halfW] 与倾斜投影厚度的精确 OBB！
+        const obb = measureGroupOBB(h.group, hUx, hUz, TILE_TOP_Y + 5.4, 0.08);
+        if (obb) tileObstacles.push(obb);
+      }
+    }
 
     // 计算弹立顺序：顶层叠卡 (layer 大) 与中心主景最先弹立，0.00~0.34s 内一气呵成快速弹立！
     const maxLayer = tileHinges.reduce((m, h) => Math.max(m, h.layer || 0), 0);
@@ -982,8 +1056,8 @@ function populateWorld(tid, { rng, paper, addPiece, glowing }) {
         P.layer(P2.shape.roundedRect(2.2, 0.46, 0.08).map(([x, y]) => [x, 4.31 + y]), PAL.goldPale, { lip: 0.6 });
       },
     });
-    // 后景层叠翠峰帆片
-    for (const [dx, dz, w, h, col] of [[-4.8, -7.2, 7.2, 7.6, '#43735a'], [+4.6, -7.4, 7.0, 7.2, '#4e7e63'], [0.2, -8.4, 8.4, 8.2, '#3a6650']]) {
+    // 后景层叠翠峰帆片 (东侧留出 x > 6.8 北上五行山关口，兼顾饱满山势与四向漫游畅通)
+    for (const [dx, dz, w, h, col] of [[-4.8, -7.2, 7.2, 7.6, '#43735a'], [+3.4, -7.4, 6.2, 7.2, '#4e7e63'], [-0.3, -8.4, 8.2, 8.2, '#3a6650']]) {
       addPiece({ pts: cragPeakOutline(rng, w, h, 0.1, 2), paint: paintMountainCrag({ base: col, moss: PAL.jade }), lx: dx, lz: dz, forcePlace: true });
     }
     // 仙桃树十字插片 + 奇石仙草群落

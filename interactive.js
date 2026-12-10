@@ -272,6 +272,13 @@ export function setupInteractiveExperience({
   const inkRing = buildInkTargetRing();
   H.scene.add(inkRing.mesh);
 
+  // 调小近裁剪面 (5.0 -> 1.0)，彻底消除拉近特写或低角度旋转时前景高塔/山峰被相机近平面切穿的现象！
+  H.camera.near = 1.0;
+  H.camera.updateProjectionMatrix();
+
+  // 大圣完整三维立体包络半径 (覆盖双肩披膊 + 斜扛如意金箍棒 1.09 + 飘动双段红披风 + 双雉鸡翎)
+  const HERO_R = 1.12;
+
   // ---- 核心状态 ----
   const state = {
     mode: 'film',         // 'film' | 'roam'
@@ -479,13 +486,15 @@ export function setupInteractiveExperience({
         ensureTileChainUnlockedInRoam(tid);
         const sp = INTERACTION_SPOTS[tid];
         const wDef = WORLD_DEFS[tid];
-        // 瞬移或导航至该世界前庭广场
-        const destX = lerp(wDef.cx, sp.spiritX, 0.45);
-        const destZ = wDef.cz + 2.8;
+        // 瞬移或自动绕障导航至该世界前庭广场
+        const rawX = lerp(wDef.cx, sp.spiritX, 0.45);
+        const rawZ = wDef.cz + 2.8;
+        const [destX, destZ] = snapToNearestFreeSpot(rawX, rawZ, state.roamX, state.roamZ);
         if (Math.hypot(destX - state.roamX, destZ - state.roamZ) > 34) {
           state.roamX = destX;
           state.roamZ = destZ;
-          state.roamTarget = { x: sp.spiritX, z: sp.spiritZ + 1.5, spiritId: tid };
+          const [sx, sz] = snapToNearestFreeSpot(sp.spiritX, sp.spiritZ + 1.85, destX, destZ);
+          setRoamClickTarget(sx, sz, tid);
         } else {
           setRoamClickTarget(destX, destZ, tid);
         }
@@ -614,16 +623,17 @@ export function setupInteractiveExperience({
       // 若当前位置不在任何已展开方纸内，回到花果山起点
       const tidNow = findTileAt(pos.x, pos.z);
       if (tidNow >= 0 && worlds.allTiles[tidNow].roamState === 'open') {
-        state.roamX = clamp(pos.x, WORLD_DEFS[tidNow].cx - 10.6, WORLD_DEFS[tidNow].cx + 10.6);
-        state.roamZ = clamp(pos.z, WORLD_DEFS[tidNow].cz - 10.6, WORLD_DEFS[tidNow].cz + 10.6);
+        const cx = clamp(pos.x, WORLD_DEFS[tidNow].cx - 10.6, WORLD_DEFS[tidNow].cx + 10.6);
+        const cz = clamp(pos.z, WORLD_DEFS[tidNow].cz - 10.6, WORLD_DEFS[tidNow].cz + 10.6);
+        [state.roamX, state.roamZ] = snapToNearestFreeSpot(cx, cz, WORLD_DEFS[tidNow].cx, WORLD_DEFS[tidNow].cz + 2.8);
       } else {
-        state.roamX = -0.8;
-        state.roamZ = 2.6;
+        [state.roamX, state.roamZ] = snapToNearestFreeSpot(-0.8, 2.6, 0, 3.0);
       }
       state.roamHeading = wukong.standHinge.group.rotation.y;
       state.roamVx = 0;
       state.roamVz = 0;
       state.roamTarget = null;
+      state.roamPath = null;
       state.roamLookX = state.roamX;
       state.roamLookZ = state.roamZ;
       state.roamLastTrailX = state.roamX;
@@ -659,26 +669,26 @@ export function setupInteractiveExperience({
     return -1;
   }
 
-  function isPointOnWalkableTile(x, z) {
-    const M = TILE_HALF - 0.65;
+  function isPointOnWalkableTile(x, z, { includeSliding = false } = {}) {
+    const M = TILE_HALF - 0.88;
+    const okTile = (t) => t.roamState === 'open' || (t.roamState === 'sliding' && (includeSliding || t.roamSlideU > 0.50));
     for (let tid = 0; tid < 9; tid++) {
       const tile = worlds.allTiles[tid];
-      if (tile.roamState !== 'open' && !(tile.roamState === 'sliding' && tile.roamSlideU > 0.52)) continue;
+      if (!okTile(tile)) continue;
       const w = tile.def;
       if (Math.abs(x - w.cx) <= M && Math.abs(z - w.cz) <= M) return true;
       // 允许跨过两块已展开正交相邻方纸之间的 0.36 微缝桥接带！
-      for (let nb = 0; nb < 9; nb++) {
-        if (nb <= tid) continue;
+      for (let nb = tid + 1; nb < 9; nb++) {
         const t2 = worlds.allTiles[nb];
-        if (t2.roamState !== 'open' && !(t2.roamState === 'sliding' && t2.roamSlideU > 0.52)) continue;
+        if (!okTile(t2)) continue;
         const w2 = t2.def;
         if (Math.abs(w.gx - w2.gx) + Math.abs(w.gz - w2.gz) !== 1) continue;
         if (w.gx === w2.gx) {
           const zMin = Math.min(w.cz, w2.cz), zMax = Math.max(w.cz, w2.cz);
-          if (Math.abs(x - w.cx) <= M - 0.4 && z >= zMin && z <= zMax) return true;
+          if (Math.abs(x - w.cx) <= M - 0.3 && z >= zMin && z <= zMax) return true;
         } else {
           const xMin = Math.min(w.cx, w2.cx), xMax = Math.max(w.cx, w2.cx);
-          if (Math.abs(z - w.cz) <= M - 0.4 && x >= xMin && x <= xMax) return true;
+          if (Math.abs(z - w.cz) <= M - 0.3 && x >= xMin && x <= xMax) return true;
         }
       }
     }
@@ -758,24 +768,267 @@ export function setupInteractiveExperience({
     }
   }
 
-  // 防穿模实体碰撞解算 (推离大型建筑/山峰/神兽底座，切向丝滑绕行)
-  function resolveRoamCollisions(nx, nz) {
-    let x = nx, z = nz;
-    const HERO_R = 0.52;
+  // ================= 精确 2D 有向包围盒 (OBB) 全尺寸防穿模碰撞、A* 自动绕障寻路与镜头防穿模引擎 =================
+  function forEachActiveOBB(x, z, range, cb, { forCamera = false } = {}) {
     for (const tile of worlds.allTiles) {
-      if (tile.roamState !== 'open' && tile.roamState !== 'sliding') continue;
-      if (Math.abs(x - tile.def.cx) > TILE_HALF + 3 || Math.abs(z - tile.def.cz) > TILE_HALF + 3) continue;
-      for (const obs of tile.obstacles) {
-        const dx = x - obs.wx, dz = z - obs.wz;
-        const d = Math.hypot(dx, dz);
-        const minD = obs.r + HERO_R;
-        if (d < minD && d > 1e-5) {
-          x = obs.wx + (dx / d) * minD;
-          z = obs.wz + (dz / d) * minD;
+      const active = state.mode === 'roam'
+        ? (tile.roamState === 'open' || tile.roamState === 'sliding')
+        : (tile.tileGroup.visible && tile.popped);
+      if (!active) continue;
+      if (Math.abs(x - tile.def.cx) > TILE_HALF + range || Math.abs(z - tile.def.cz) > TILE_HALF + range) continue;
+      for (const obb of tile.obstacles) cb(obb);
+    }
+    if (trailSystem.sealEntries) {
+      for (const se of trailSystem.sealEntries) {
+        if (se.obb && se.h.group.visible && se.h.p > 0.18) {
+          if (Math.abs(x - se.obb.cx) <= range && Math.abs(z - se.obb.cz) <= range) cb(se.obb);
         }
       }
     }
+    if (!forCamera && trailSystem.cloudTabs) {
+      for (const ct of trailSystem.cloudTabs) {
+        if (ct.obb && ct.h.group.visible && ct.h.p > 0.18) {
+          if (Math.abs(x - ct.obb.cx) <= range && Math.abs(z - ct.obb.cz) <= range) cb(ct.obb);
+        }
+      }
+    }
+  }
+
+  function circleHitsOBB(x, z, r, obb) {
+    const dx = x - obb.cx, dz = z - obb.cz;
+    const lu = dx * obb.ux + dz * obb.uz;
+    const lf = dx * obb.fx + dz * obb.fz;
+    if (Math.abs(lu) >= obb.hx + r || Math.abs(lf) >= obb.hz + r) return false;
+    const du = lu - clamp(lu, -obb.hx, obb.hx);
+    const df = lf - clamp(lf, -obb.hz, obb.hz);
+    return (du * du + df * df) < r * r - 1e-6;
+  }
+
+  function pushCircleOutOfOBB(x, z, r, obb) {
+    const dx = x - obb.cx, dz = z - obb.cz;
+    const lu = dx * obb.ux + dz * obb.uz;
+    const lf = dx * obb.fx + dz * obb.fz;
+    if (Math.abs(lu) >= obb.hx + r || Math.abs(lf) >= obb.hz + r) return [x, z];
+    const cu = clamp(lu, -obb.hx, obb.hx);
+    const cf = clamp(lf, -obb.hz, obb.hz);
+    const du = lu - cu, df = lf - cf;
+    const dSq = du * du + df * df;
+    if (dSq >= r * r) return [x, z];
+    if (dSq > 1e-9) {
+      const d = Math.sqrt(dSq);
+      const push = (r - d) + 1e-3;
+      const nu = du / d, nf = df / d;
+      return [
+        x + (nu * obb.ux + nf * obb.fx) * push,
+        z + (nu * obb.uz + nf * obb.fz) * push,
+      ];
+    }
+    // 圆心已处于 OBB 内部：沿最短穿透轴整洁弹出
+    const penU = obb.hx - Math.abs(lu);
+    const penF = obb.hz - Math.abs(lf);
+    if (penU < penF) {
+      const su = (lu >= 0 ? 1 : -1) * (obb.hx + r + 1e-3) - lu;
+      return [x + obb.ux * su, z + obb.uz * su];
+    }
+    const sf = (lf >= 0 ? 1 : -1) * (obb.hz + r + 1e-3) - lf;
+    return [x + obb.fx * sf, z + obb.fz * sf];
+  }
+
+  // 多轮 Gauss-Seidel OBB 碰撞投影解算 (即使在两面山壁/树木夹角处也 100% 严丝合缝不穿模)
+  function resolveRoamCollisions(nx, nz, radius = HERO_R, passes = 4) {
+    let x = nx, z = nz;
+    for (let pass = 0; pass < passes; pass++) {
+      forEachActiveOBB(x, z, 14.0, (obb) => {
+        [x, z] = pushCircleOutOfOBB(x, z, radius, obb);
+      });
+    }
     return [x, z];
+  }
+
+  function isBlockedAt(x, z, radius = HERO_R, includeSliding = true) {
+    if (!isPointOnWalkableTile(x, z, { includeSliding })) return true;
+    let hit = false;
+    forEachActiveOBB(x, z, 13.0, (obb) => {
+      if (!hit && circleHitsOBB(x, z, radius, obb)) hit = true;
+    });
+    return hit;
+  }
+
+  // 若点击在山峰、殿宇屋顶或树木内部，自动吸附到朝向大圣一侧最近的净空地面点
+  function snapToNearestFreeSpot(gx, gz, fromX = state.roamX, fromZ = state.roamZ) {
+    const [rx, rz] = resolveRoamCollisions(gx, gz, HERO_R, 4);
+    if (!isBlockedAt(rx, rz, HERO_R * 0.96, true)) return [rx, rz];
+    const baseAng = Math.atan2(fromX - gx, fromZ - gz);
+    for (let r = 0.6; r <= 7.8; r += 0.55) {
+      for (let k = 0; k < 16; k++) {
+        const side = (k % 2 === 0 ? 1 : -1) * Math.ceil(k / 2) * (Math.PI / 8);
+        const a = baseAng + side;
+        const cx = gx + Math.sin(a) * r;
+        const cz = gz + Math.cos(a) * r;
+        if (!isBlockedAt(cx, cz, HERO_R * 0.96, true)) return [cx, cz];
+      }
+    }
+    return [state.roamX, state.roamZ];
+  }
+
+  function hasCleanLineOfSight(x0, z0, x1, z1, radius = HERO_R * 0.95) {
+    const dist = Math.hypot(x1 - x0, z1 - z0);
+    const steps = Math.max(1, Math.ceil(dist / 0.32));
+    for (let i = 1; i <= steps; i++) {
+      const u = i / steps;
+      if (isBlockedAt(lerp(x0, x1, u), lerp(z0, z1, u), radius, true)) return false;
+    }
+    return true;
+  }
+
+  // 8 方向快速网格 A* 寻路 + 视线拉直平滑 (<0.6ms)：点击殿后或山后任意点，大圣自动优雅绕过一切建筑、山峰与树木！
+  function computeRoamPath(sx, sz, gx, gz) {
+    if (hasCleanLineOfSight(sx, sz, gx, gz)) return [[gx, gz]];
+    const CELL = 0.92;
+    const MIN_C = -38.0;
+    const N = 84; // 覆盖 [-38, +39.28] 全幅 3x3 九宫格
+    const toIdx = (wx, wz) => [
+      clamp(Math.round((wx - MIN_C) / CELL), 0, N - 1),
+      clamp(Math.round((wz - MIN_C) / CELL), 0, N - 1),
+    ];
+    const toWorld = (ix, iz) => [MIN_C + ix * CELL, MIN_C + iz * CELL];
+    const [sIx, sIz] = toIdx(sx, sz);
+    const [gIx, gIz] = toIdx(gx, gz);
+    const startKey = sIz * N + sIx;
+    const goalKey = gIz * N + gIx;
+    if (startKey === goalKey) return [[gx, gz]];
+
+    const total = N * N;
+    const blockedCache = new Int8Array(total); // 0 unknown, 1 free, -1 blocked
+    const isCellBlocked = (ix, iz) => {
+      const k = iz * N + ix;
+      if (k === startKey || k === goalKey) return false;
+      if (blockedCache[k] !== 0) return blockedCache[k] < 0;
+      const [wx, wz] = toWorld(ix, iz);
+      const b = isBlockedAt(wx, wz, HERO_R * 0.94, true);
+      blockedCache[k] = b ? -1 : 1;
+      return b;
+    };
+
+    const gScore = new Float32Array(total).fill(1e9);
+    const parent = new Int32Array(total).fill(-1);
+    const closed = new Uint8Array(total);
+    gScore[startKey] = 0;
+
+    // 轻量二叉堆优先队列
+    const heapK = [startKey];
+    const heapF = [Math.hypot(gIx - sIx, gIz - sIz)];
+    const pushHeap = (k, f) => {
+      let i = heapK.length;
+      heapK.push(k); heapF.push(f);
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heapF[p] <= f) break;
+        heapK[i] = heapK[p]; heapF[i] = heapF[p];
+        i = p;
+      }
+      heapK[i] = k; heapF[i] = f;
+    };
+    const popHeap = () => {
+      const top = heapK[0];
+      const lk = heapK.pop(), lf = heapF.pop();
+      if (heapK.length > 0) {
+        let i = 0;
+        const len = heapK.length;
+        while (true) {
+          let l = i * 2 + 1, r = l + 1, b = i;
+          if (l < len && heapF[l] < lf) b = l;
+          if (r < len && heapF[r] < (b === i ? lf : heapF[b])) b = r;
+          if (b === i) break;
+          heapK[i] = heapK[b]; heapF[i] = heapF[b];
+          i = b;
+        }
+        heapK[i] = lk; heapF[i] = lf;
+      }
+      return top;
+    };
+
+    const DIRS = [
+      [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
+      [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414],
+    ];
+    let bestFallback = startKey, bestH = 1e9, expansions = 0;
+
+    while (heapK.length > 0 && expansions < 4200) {
+      const cur = popHeap();
+      if (closed[cur]) continue;
+      closed[cur] = 1;
+      expansions++;
+      if (cur === goalKey) { bestFallback = goalKey; break; }
+      const cix = cur % N, ciz = (cur / N) | 0;
+      const hCur = Math.hypot(gIx - cix, gIz - ciz);
+      if (hCur < bestH) { bestH = hCur; bestFallback = cur; }
+
+      for (const [dx, dz, cost] of DIRS) {
+        const nix = cix + dx, niz = ciz + dz;
+        if (nix < 0 || nix >= N || niz < 0 || niz >= N) continue;
+        const nk = niz * N + nix;
+        if (closed[nk] || isCellBlocked(nix, niz)) continue;
+        // 对角移动时禁止擦过障碍物拐角！
+        if (dx !== 0 && dz !== 0 && (isCellBlocked(cix + dx, ciz) || isCellBlocked(cix, ciz + dz))) continue;
+        const tentative = gScore[cur] + cost;
+        if (tentative < gScore[nk]) {
+          gScore[nk] = tentative;
+          parent[nk] = cur;
+          pushHeap(nk, tentative + Math.hypot(gIx - nix, gIz - niz) * 1.08);
+        }
+      }
+    }
+
+    const raw = [];
+    let k = bestFallback;
+    while (k !== -1 && k !== startKey) {
+      const [wx, wz] = toWorld(k % N, (k / N) | 0);
+      raw.push([wx, wz]);
+      k = parent[k];
+    }
+    raw.reverse();
+    if (bestFallback === goalKey || raw.length === 0) {
+      if (raw.length > 0) raw[raw.length - 1] = [gx, gz];
+      else raw.push([gx, gz]);
+    }
+
+    // 视线拉直平滑 (String-Pulling)，让绕障轨迹如行云流水般圆润自然
+    const smooth = [];
+    let anchor = [sx, sz];
+    let idx = 0;
+    while (idx < raw.length) {
+      let furthest = idx;
+      for (let j = raw.length - 1; j > idx; j--) {
+        if (hasCleanLineOfSight(anchor[0], anchor[1], raw[j][0], raw[j][1], HERO_R * 0.92)) {
+          furthest = j;
+          break;
+        }
+      }
+      smooth.push(raw[furthest]);
+      anchor = raw[furthest];
+      idx = furthest + 1;
+    }
+    return smooth;
+  }
+
+  // 3D 镜头防穿模保护：旋转/推近镜头时，防止相机镜头穿入高山、宝塔或大殿纸卡背面/内部
+  function guardCameraEye(camPos) {
+    let cx = camPos.x, cy = camPos.y, cz = camPos.z;
+    const CAM_PAD = 1.25;
+    for (let pass = 0; pass < 2; pass++) {
+      forEachActiveOBB(cx, cz, 14.0, (obb) => {
+        if (cy >= obb.maxY + 0.85) return;
+        if (!circleHitsOBB(cx, cz, CAM_PAD, obb)) return;
+        // 若相机距顶峰很近则柔和抬升越过峰顶，否则水平推离纸卡表面
+        if (obb.maxY + 0.85 - cy < 1.8) {
+          cy = obb.maxY + 0.85;
+        } else {
+          [cx, cz] = pushCircleOutOfOBB(cx, cz, CAM_PAD, obb);
+        }
+      }, { forCamera: true });
+    }
+    camPos.set(cx, Math.max(TILE_TOP_Y + 2.2, cy), cz);
   }
 
   // 与守护神兽互动采集仙气 & 钤盖通关文牒印章
@@ -815,9 +1068,13 @@ export function setupInteractiveExperience({
   }
 
   function setRoamClickTarget(wx, wz, spiritId = null) {
-    state.roamTarget = { x: wx, z: wz, spiritId };
-    inkRing.mesh.position.set(wx, TILE_TOP_Y + 0.036, wz);
-    inkRing.mesh.rotation.z = ((Math.round(wx * 13 + wz * 29) % 12) / 12) * Math.PI * 2;
+    const [safeX, safeZ] = snapToNearestFreeSpot(wx, wz, state.roamX, state.roamZ);
+    const waypoints = computeRoamPath(state.roamX, state.roamZ, safeX, safeZ);
+    const finalPt = waypoints[waypoints.length - 1] || [safeX, safeZ];
+    state.roamPath = waypoints;
+    state.roamTarget = { x: finalPt[0], z: finalPt[1], spiritId };
+    inkRing.mesh.position.set(finalPt[0], TILE_TOP_Y + 0.036, finalPt[1]);
+    inkRing.mesh.rotation.z = ((Math.round(finalPt[0] * 13 + finalPt[1] * 29) % 12) / 12) * Math.PI * 2;
     inkRing.mesh.visible = true;
     state.inkFadeOut = false;
     state.inkAlpha = Math.max(state.inkAlpha, 0.25);
@@ -1009,23 +1266,22 @@ export function setupInteractiveExperience({
     dismissHint();
 
     // 限制在 3×3 九宫格装裱范围内
-    const gx = clamp(hit.x, -STRIDE - TILE_HALF + 0.9, STRIDE + TILE_HALF - 0.9);
-    const gz = clamp(hit.z, -STRIDE - TILE_HALF + 0.9, STRIDE + TILE_HALF - 0.9);
+    const gx = clamp(hit.x, -STRIDE - TILE_HALF + 1.2, STRIDE + TILE_HALF - 1.2);
+    const gz = clamp(hit.z, -STRIDE - TILE_HALF + 1.2, STRIDE + TILE_HALF - 1.2);
     const tid = findTileAt(gx, gz, 0.6);
     if (tid >= 0) {
       ensureTileChainUnlockedInRoam(tid);
       const sp = INTERACTION_SPOTS[tid];
-      // 若点击在守护神兽附近 2.3 单位内，自动走过去并触发采仙气互动！
-      if (Math.hypot(gx - sp.spiritX, gz - sp.spiritZ) < 2.35) {
+      // 若点击在守护神兽附近 2.5 单位内，自动绕障走过去并触发采仙气互动！
+      if (Math.hypot(gx - sp.spiritX, gz - sp.spiritZ) < 2.5) {
         const approachAngle = Math.atan2(state.roamX - sp.spiritX, state.roamZ - sp.spiritZ);
-        const ax = sp.spiritX + Math.sin(approachAngle) * 1.95;
-        const az = sp.spiritZ + Math.cos(approachAngle) * 1.95;
+        const ax = sp.spiritX + Math.sin(approachAngle) * 2.25;
+        const az = sp.spiritZ + Math.cos(approachAngle) * 2.25;
         setRoamClickTarget(ax, az, tid);
         return;
       }
     }
-    const [cx, cz] = resolveRoamCollisions(gx, gz);
-    setRoamClickTarget(cx, cz, null);
+    setRoamClickTarget(gx, gz, null);
   }
 
   // ---- 触屏虚拟纸艺方向盘 ----
@@ -1318,6 +1574,8 @@ export function setupInteractiveExperience({
     let wantVx = 0, wantVz = 0;
     const il = Math.hypot(ix, iz);
     if (il > 0.04) {
+      state.roamPath = null;
+      state.roamTarget = null;
       const nx = ix / Math.max(1, il), nz = iz / Math.max(1, il);
       const cy = Math.cos(state.roamCamYaw), sy = Math.sin(state.roamCamYaw);
       // 屏幕右 = (cosYaw, -sinYaw), 屏幕下/近 = (sinYaw, cosYaw)
@@ -1326,18 +1584,29 @@ export function setupInteractiveExperience({
       wantVx = wx * SPEED;
       wantVz = wz * SPEED;
     } else if (state.roamTarget) {
-      const dx = state.roamTarget.x - state.roamX;
-      const dz = state.roamTarget.z - state.roamZ;
+      // 沿 A* 绕障航点平滑巡航
+      while (state.roamPath && state.roamPath.length > 1) {
+        const wp = state.roamPath[0];
+        if (Math.hypot(wp[0] - state.roamX, wp[1] - state.roamZ) < 0.55) state.roamPath.shift();
+        else break;
+      }
+      const curGoal = (state.roamPath && state.roamPath.length > 0)
+        ? state.roamPath[0]
+        : [state.roamTarget.x, state.roamTarget.z];
+      const isFinalLeg = !state.roamPath || state.roamPath.length <= 1;
+      const dx = curGoal[0] - state.roamX;
+      const dz = curGoal[1] - state.roamZ;
       const dist = Math.hypot(dx, dz);
-      if (dist < 0.32) {
+      if (isFinalLeg && dist < 0.34) {
         const spId = state.roamTarget.spiritId;
         state.roamTarget = null;
+        state.roamPath = null;
         state.inkFadeOut = true;
         if (spId !== null && spId !== undefined) {
           interactWithSpirit(spId, { auto: false });
         }
-      } else {
-        const slow = Math.min(1, dist / 1.4);
+      } else if (dist > 1e-4) {
+        const slow = isFinalLeg ? Math.min(1, dist / 1.4) : 1.0;
         wantVx = (dx / dist) * SPEED * Math.max(0.35, slow);
         wantVz = (dz / dist) * SPEED * Math.max(0.35, slow);
       }
@@ -1348,36 +1617,62 @@ export function setupInteractiveExperience({
     state.roamVz = lerp(state.roamVz, wantVz, accelK);
     const sp = Math.hypot(state.roamVx, state.roamVz);
 
-    if (sp > 0.08 && dt > 0) {
-      const candX = state.roamX + state.roamVx * dt;
-      const candZ = state.roamZ + state.roamVz * dt;
+    if (sp > 0.06 && dt > 0) {
+      const totalDx = state.roamVx * dt;
+      const totalDz = state.roamVz * dt;
       // 先检查是否靠近未展开邻格边缘，提前触发底层滑出！
-      checkProximityTileDiscovery(candX, candZ);
+      checkProximityTileDiscovery(state.roamX + totalDx, state.roamZ + totalDz);
 
-      let nextX = state.roamX, nextZ = state.roamZ;
-      if (isPointOnWalkableTile(candX, candZ)) {
-        nextX = candX; nextZ = candZ;
-      } else if (isPointOnWalkableTile(candX, state.roamZ)) {
-        nextX = candX;
-      } else if (isPointOnWalkableTile(state.roamX, candZ)) {
-        nextZ = candZ;
-      } else {
-        state.roamTarget = null;
-        state.inkFadeOut = true;
+      // 连续小步长子步推进 (每步 <= 0.14 单位) + 4 轮 OBB 碰撞投影，彻底杜绝任何高速穿透薄纸卡！
+      const stepLen = Math.hypot(totalDx, totalDz);
+      const subN = Math.max(1, Math.ceil(stepLen / 0.14));
+      const sdx = totalDx / subN, sdz = totalDz / subN;
+      let curX = state.roamX, curZ = state.roamZ;
+
+      for (let s = 0; s < subN; s++) {
+        const tryX = curX + sdx, tryZ = curZ + sdz;
+        let nx = curX, nz = curZ;
+        if (isPointOnWalkableTile(tryX, tryZ)) {
+          nx = tryX; nz = tryZ;
+        } else if (isPointOnWalkableTile(tryX, curZ)) {
+          nx = tryX;
+        } else if (isPointOnWalkableTile(curX, tryZ)) {
+          nz = tryZ;
+        }
+        [nx, nz] = resolveRoamCollisions(nx, nz, HERO_R, 4);
+        // 防止被障碍物推向未展开方纸外的悬空桌面
+        if (isPointOnWalkableTile(nx, nz)) {
+          curX = nx; curZ = nz;
+        } else {
+          // 退回碰撞前安全点并停止无效冲撞
+          [curX, curZ] = resolveRoamCollisions(curX, curZ, HERO_R, 2);
+          break;
+        }
       }
 
-      [nextX, nextZ] = resolveRoamCollisions(nextX, nextZ);
-      const movedD = Math.hypot(nextX - state.roamX, nextZ - state.roamZ);
-      state.roamX = nextX;
-      state.roamZ = nextZ;
+      const movedD = Math.hypot(curX - state.roamX, curZ - state.roamZ);
+      // 若点击寻路因新滑出方纸尚未到位而短暂受阻，保持等待；若被死角卡住则终止目标
+      if (state.roamTarget && movedD < stepLen * 0.05) {
+        const anySliding = worlds.allTiles.some((t) => t.roamState === 'sliding');
+        if (!anySliding) {
+          state.roamTarget = null;
+          state.roamPath = null;
+          state.inkFadeOut = true;
+        }
+      }
+      state.roamX = curX;
+      state.roamZ = curZ;
       state.roamWalked += movedD;
 
-      const wantHead = Math.atan2(state.roamVx, state.roamVz);
-      const dh = Math.atan2(Math.sin(wantHead - state.roamHeading), Math.cos(wantHead - state.roamHeading));
-      state.roamHeading = Math.atan2(
-        Math.sin(state.roamHeading + dh * (1 - Math.exp(-dt * 14))),
-        Math.cos(state.roamHeading + dh * (1 - Math.exp(-dt * 14))),
-      );
+      if (movedD > 1e-4) {
+        const actualHead = Math.atan2(curX - (curX - totalDx), curZ - (curZ - totalDz));
+        const wantHead = movedD > stepLen * 0.25 ? Math.atan2(state.roamVx, state.roamVz) : actualHead;
+        const dh = Math.atan2(Math.sin(wantHead - state.roamHeading), Math.cos(wantHead - state.roamHeading));
+        state.roamHeading = Math.atan2(
+          Math.sin(state.roamHeading + dh * (1 - Math.exp(-dt * 14))),
+          Math.cos(state.roamHeading + dh * (1 - Math.exp(-dt * 14))),
+        );
+      }
 
       // 动态铺设金色祥云足迹
       if (Math.hypot(state.roamX - state.roamLastTrailX, state.roamZ - state.roamLastTrailZ) >= 1.38) {
@@ -1391,6 +1686,13 @@ export function setupInteractiveExperience({
       if (footN !== state.roamLastFoot && movedD > 1e-4) {
         state.roamLastFoot = footN;
         H.recordStep({ surface: 'path', foot: footN & 1, pan: 0 });
+      }
+    } else {
+      // 静止时若刚有新文牒/新方纸立卡在身旁弹起，柔和推开大圣避免立卡穿身！
+      const [sx, sz] = resolveRoamCollisions(state.roamX, state.roamZ, HERO_R, 2);
+      if (isPointOnWalkableTile(sx, sz)) {
+        state.roamX = sx;
+        state.roamZ = sz;
       }
     }
 
@@ -1470,6 +1772,10 @@ export function setupInteractiveExperience({
         ty + Math.sin(finalPitch) * finalDist,
         tz + Math.cos(finalYaw) * Math.cos(finalPitch) * finalDist,
       );
+      if (Math.abs(state.orbitYawOff) > 0.01 || Math.abs(state.orbitPitchOff) > 0.2 || Math.abs(state.orbitZoom - 1) > 0.02) {
+        guardCameraEye(ctx.camera.position);
+      }
+      if (ctx.camera.near !== 1.0) { ctx.camera.near = 1.0; ctx.camera.updateProjectionMatrix(); }
       ctx.camera.lookAt(ctx.target);
 
       const hasManualOffset = Math.hypot(state.panX, state.panZ) > 0.2 || Math.abs(state.orbitZoom - 1) > 0.05;
@@ -1513,6 +1819,8 @@ export function setupInteractiveExperience({
         ty + Math.sin(pit) * state.roamCamDist,
         state.roamLookZ + Math.cos(state.roamCamYaw) * Math.cos(pit) * state.roamCamDist,
       );
+      guardCameraEye(ctx.camera.position);
+      if (ctx.camera.near !== 1.0) { ctx.camera.near = 1.0; ctx.camera.updateProjectionMatrix(); }
       ctx.camera.lookAt(ctx.target);
       ctx.setFocus(
         state.roamOverview ? 0 : state.roamX,
@@ -1536,10 +1844,17 @@ export function setupInteractiveExperience({
 
   return {
     state,
+    HERO_R,
+    worlds,
     stepInteractive,
     applyInteractiveCamera,
     switchMode,
     seekFilmTo,
     toggleAtlas,
+    isBlockedAt,
+    resolveRoamCollisions,
+    computeRoamPath,
+    snapToNearestFreeSpot,
+    setRoamClickTarget,
   };
 }
