@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>西游九宫格 · 可交互 3D 立体纸艺长卷</title>
+<link rel="icon" href="data:,">
+<style>
+  /* 严格遵循 papercraft / paper-ui.md 暖宣纸手工卡纸界面规范：禁用纯黑 #000 与纯白 #fff */
+  :root {
+    --ink: #4a2e1b;
+    --ink-soft: rgba(74, 46, 27, 0.74);
+    --ink-line: rgba(74, 46, 27, 0.30);
+    --page: #efe2c6;
+    --page-card: #f4e9d2;
+    --core: #fbf5e8;
+    --accent: #b8432e;
+    --gold: #cf902e;
+    --edge: #cfb68c;
+    --surround: #efe5d2;
+    --paper-tex: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='f'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85 .6' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .23 0 0 0 0 .14 .06 0 0 0 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23f)'/%3E%3C/svg%3E");
+    --cut: inset 1px 1px 0 rgba(251, 245, 232, 0.82), 0 0 0 1px rgba(74, 46, 27, 0.72), 1px 1px 0 1px rgba(74, 46, 27, 0.68);
+    --contact: 2px 3px 2px rgba(68, 40, 20, 0.34);
+    --cast: 8px 12px 18px rgba(68, 40, 20, 0.18);
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    background: var(--surround);
+    color: var(--ink);
+    font-family: "Songti SC", "STSong", "Noto Serif SC", "PingFang SC", Georgia, serif;
+    user-select: none;
+  }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+
+  [hidden] { display: none !important; }
+
+  /* 剪纸厚卡按钮通用物理按压质感 */
+  .paper-card {
+    background-image: var(--paper-tex);
+    background-color: var(--page);
+    border-radius: 3px 5px 4px 6px;
+    box-shadow: var(--cut), 1px 2px 0 var(--edge), var(--contact), var(--cast);
+  }
+  .paper-btn {
+    font: 600 13px/1.15 "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+    letter-spacing: 0.06em;
+    color: var(--ink);
+    background-image: var(--paper-tex);
+    background-color: var(--page-card);
+    border: 0;
+    border-radius: 3px 4px 3px 5px;
+    padding: 8px 13px;
+    cursor: pointer;
+    box-shadow: var(--cut), 1px 2px 0 var(--edge), var(--contact), 4px 6px 10px rgba(68, 40, 20, 0.14);
+    transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.15s ease;
+    white-space: nowrap;
+  }
+  .paper-btn:hover { transform: translateY(-1px); }
+  .paper-btn:active, .paper-btn.active {
+    transform: translate(1px, 2px);
+    box-shadow: var(--cut), 0 0 0 var(--edge), 1px 1px 1px rgba(68, 40, 20, 0.42);
+  }
+  .paper-btn.active {
+    background-color: #c94b35;
+    background-blend-mode: multiply;
+    color: var(--core);
+  }
+  .paper-btn.needs-unlock {
+    background-color: #ebd09a;
+    background-blend-mode: multiply;
+  }
+  .paper-btn:focus-visible { outline: 2px dashed var(--ink); outline-offset: 3px; }
+
+  /* 首屏宣纸装裱加载幕布 (0ms 即刻呈现，3D 纸片印刷完毕后柔和散去) */
+  .loading-curtain {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: grid;
+    place-items: center;
+    background-image: var(--paper-tex);
+    background-color: var(--surround);
+    transition: opacity 0.55s ease;
+  }
+  .loading-curtain.done {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .loading-card {
+    padding: 22px 30px;
+    text-align: center;
+    max-width: 88vw;
+  }
+  .loading-seal {
+    display: inline-grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    margin-bottom: 10px;
+    background: var(--accent);
+    color: var(--core);
+    font-size: 18px;
+    font-weight: 700;
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 2px rgba(251, 245, 232, 0.5);
+  }
+  .loading-title {
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    margin-bottom: 6px;
+  }
+  .loading-sub {
+    font-size: 12.5px;
+    color: var(--ink-soft);
+    letter-spacing: 0.08em;
+  }
+
+  /* 顶部宣纸卷首栏 */
+  #paper-ui {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 10;
+  }
+  .top-bar {
+    position: absolute;
+    top: max(12px, env(safe-area-inset-top));
+    left: max(14px, env(safe-area-inset-left));
+    right: max(14px, env(safe-area-inset-right));
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .brand-group, .control-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    pointer-events: auto;
+    flex-wrap: wrap;
+  }
+  .title-plaque {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 13px;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+  }
+  .seal-mark {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    background: var(--accent);
+    color: var(--core);
+    font-size: 11px;
+    border-radius: 2px;
+    box-shadow: inset 0 0 0 1px rgba(251, 245, 232, 0.55);
+  }
+  .seal-pill {
+    display: inline-block;
+    margin-left: 4px;
+    padding: 2px 6px;
+    border-radius: 3px;
+    background: var(--accent);
+    color: var(--core);
+    font-size: 11px;
+    font-style: italic;
+  }
+  .mode-tabs {
+    display: inline-flex;
+    padding: 3px;
+    gap: 4px;
+  }
+
+  /* 中央轻提示纸笺 (自动淡出，绝不遮挡画面) */
+  .hint {
+    position: fixed;
+    left: 50%;
+    bottom: calc(max(14px, env(safe-area-inset-bottom)) + 68px);
+    transform: translateX(-50%);
+    font: 500 13px/1.45 "Songti SC", "STSong", Georgia, serif;
+    color: var(--ink);
+    background: rgba(247, 237, 216, 0.86);
+    padding: 6px 15px;
+    border-radius: 4px;
+    box-shadow: var(--cut), 2px 4px 10px rgba(68, 40, 20, 0.14);
+    letter-spacing: 0.06em;
+    pointer-events: none;
+    transition: opacity 0.9s ease;
+    text-align: center;
+    max-width: 92vw;
+    z-index: 9;
+  }
+
+  /* 顶部动态宣纸提示帖 */
+  .paper-toast {
+    position: absolute;
+    top: calc(max(12px, env(safe-area-inset-top)) + 52px);
+    left: 50%;
+    transform: translateX(-50%) translateY(-10px);
+    padding: 8px 16px;
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    opacity: 0;
+    transition: opacity 0.25s ease, transform 0.25s ease;
+    pointer-events: none;
+    text-align: center;
+    max-width: 90vw;
+  }
+  .paper-toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* 底部栏：巡礼展卷进度卷轴 & 漫游操作面板 */
+  .bottom-dock {
+    position: absolute;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(880px, calc(100vw - 24px));
+    pointer-events: auto;
+  }
+  .film-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+  }
+  .time-readout {
+    font-size: 12.5px;
+    font-style: italic;
+    color: var(--ink-soft);
+    min-width: 82px;
+    text-align: right;
+  }
+  .timeline-wrap {
+    position: relative;
+    flex: 1;
+    height: 34px;
+    display: flex;
+    align-items: center;
+  }
+  .timeline-track {
+    position: relative;
+    width: 100%;
+    height: 7px;
+    background: rgba(74, 46, 27, 0.16);
+    border-radius: 3px;
+    box-shadow: inset 0 1px 1px rgba(74, 46, 27, 0.28);
+  }
+  .timeline-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--gold), var(--accent));
+    border-radius: 3px;
+  }
+  #timeline-scrubber {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+    z-index: 2;
+  }
+  .chapter-dots {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    pointer-events: none;
+  }
+  .chapter-dot {
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    pointer-events: auto;
+    z-index: 3;
+    border: 1px solid rgba(74, 46, 27, 0.65);
+    background: var(--page-card);
+    color: var(--ink);
+    font: 600 10.5px/1 "Songti SC", serif;
+    padding: 3px 5px;
+    border-radius: 2px;
+    cursor: pointer;
+    box-shadow: 1px 1px 0 var(--edge);
+    transition: transform 0.12s ease, background-color 0.12s ease;
+  }
+  .chapter-dot:hover {
+    transform: translate(-50%, -64%);
+    background: var(--accent);
+    color: var(--core);
+  }
+
+  .roam-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 14px;
+    flex-wrap: wrap;
+  }
+  .roam-place {
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .roam-place::before {
+    content: '◆';
+    color: var(--accent);
+    font-size: 11px;
+  }
+  .roam-actions {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+
+  /* 移动端/触屏剪纸方向摇杆 (仅在触屏设备且漫游模式自动浮现) */
+  .touch-pad {
+    display: none;
+    position: absolute;
+    left: max(16px, env(safe-area-inset-left));
+    bottom: calc(max(14px, env(safe-area-inset-bottom)) + 78px);
+    width: 92px;
+    height: 92px;
+    border-radius: 50%;
+    background-image: var(--paper-tex);
+    background-color: rgba(239, 226, 198, 0.85);
+    box-shadow: var(--cut), var(--contact);
+    pointer-events: auto;
+    touch-action: none;
+    place-items: center;
+  }
+  @media (pointer: coarse) {
+    body[data-mode="roam"] .touch-pad { display: grid; }
+  }
+  .touch-knob {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: var(--cut), 1px 2px 3px rgba(68, 40, 20, 0.38);
+    pointer-events: none;
+  }
+
+  /* 《通关文牒九宫图谱》整张宣纸折页弹窗 (paper-ui.md Section 3: sheet-in 纸张滑入动画) */
+  .atlas-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(34, 20, 10, 0.36);
+    pointer-events: auto;
+    display: grid;
+    place-items: center;
+    padding: 16px;
+    z-index: 30;
+  }
+  .atlas-sheet {
+    width: min(860px, 95vw);
+    max-height: 88dvh;
+    overflow-y: auto;
+    padding: 20px 22px;
+    border: 1px solid rgba(74, 46, 27, 0.45);
+    animation: sheet-in 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  @keyframes sheet-in {
+    from { transform: translateY(45px) rotate(-1.5deg); opacity: 0; }
+    to { transform: none; opacity: 1; }
+  }
+  .atlas-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+    border-bottom: 1.5px solid var(--ink-line);
+  }
+  .atlas-header h2 {
+    margin: 0;
+    font-size: 19px;
+    letter-spacing: 0.1em;
+  }
+  .atlas-sub {
+    font-size: 12.5px;
+    color: var(--ink-soft);
+    margin-top: 4px;
+  }
+  .atlas-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 11px;
+  }
+  .atlas-cell {
+    background-image: var(--paper-tex);
+    background-color: var(--page-card);
+    padding: 11px 12px;
+    border-radius: 3px 5px 4px 5px;
+    box-shadow: var(--cut), 1px 2px 0 var(--edge), 2px 3px 6px rgba(68, 40, 20, 0.14);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .atlas-cell.folded {
+    opacity: 0.78;
+    background-color: #e7d8b9;
+  }
+  .atlas-cell-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+  }
+  .atlas-idx { color: var(--ink-soft); letter-spacing: 0.08em; }
+  .atlas-seal-tag {
+    padding: 2px 6px;
+    border-radius: 2px;
+    font-weight: 700;
+    border: 1px dashed rgba(74, 46, 27, 0.35);
+    color: var(--ink-soft);
+  }
+  .atlas-cell.stamped .atlas-seal-tag {
+    background: var(--seal-col, var(--accent));
+    color: var(--core);
+    border-style: solid;
+    border-color: transparent;
+  }
+  .atlas-title { font-size: 15px; font-weight: 700; letter-spacing: 0.05em; }
+  .atlas-spirit { font-size: 12px; color: #7a4424; font-weight: 600; }
+  .atlas-desc { font-size: 11.5px; color: var(--ink-soft); line-height: 1.4; flex: 1; }
+  .atlas-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 5px;
+  }
+  .btn-mini {
+    font: 600 11.5px/1.1 "Songti SC", serif;
+    padding: 5px 9px;
+    border: 0;
+    border-radius: 3px;
+    cursor: pointer;
+    color: var(--ink);
+    background: var(--page);
+    box-shadow: var(--cut), 1px 1px 0 var(--edge);
+  }
+  .btn-mini.primary {
+    background: var(--accent);
+    color: var(--core);
+  }
+  .btn-mini:active { transform: translate(1px, 1px); }
+  .atlas-center-note { font-size: 11px; color: var(--ink-soft); font-style: italic; }
+
+  @media (max-width: 720px) {
+    .chapter-dots { display: none; }
+    .atlas-grid { grid-template-columns: 1fr; }
+    .title-plaque span.sub-hide { display: none; }
+    .paper-btn { padding: 7px 10px; font-size: 12px; }
+    .film-bar, .roam-bar { padding: 8px 10px; }
+    .paper-toast { top: calc(max(12px, env(safe-area-inset-top)) + 98px); }
+    .touch-pad {
+      bottom: calc(max(14px, env(safe-area-inset-bottom)) + 134px);
+      width: 84px;
+      height: 84px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .atlas-sheet, .paper-toast, .hint { animation: none; transition: none; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three.module.js",
+    "papercraft/": "./"
+  }
+}
+</script>
+</head>
+<body data-mode="film">
+<div class="loading-curtain" id="loading-curtain">
+  <div class="loading-card paper-card">
+    <div class="loading-seal">西</div>
+    <div class="loading-title">西游九宫格 · 立体纸艺长卷</div>
+    <div class="loading-sub">正在裁纸烫金、装裱九界微缩山水…</div>
+  </div>
+</div>
+
+<div class="hint" id="hint">拖拽 360° 旋转细看纸艺 · 滚轮/双指缩放 · 右键平移 · 随时切换「操控大圣漫游」</div>
+
+<div id="paper-ui" hidden>
+  <!-- 顶部卷首栏 -->
+  <div class="top-bar">
+    <div class="brand-group">
+      <div class="title-plaque paper-card">
+        <span class="seal-mark">西</span>
+        <span>西游九宫格<span class="sub-hide"> · 立体纸艺长卷</span></span>
+      </div>
+      <button type="button" class="paper-btn" id="btn-atlas">◈ 通关文牒 <span class="seal-pill" id="seal-count">0/9</span></button>
+    </div>
+
+    <div class="control-group">
+      <div class="mode-tabs paper-card">
+        <button type="button" class="paper-btn active" id="btn-mode-film">▸ 一镜到底展卷</button>
+        <button type="button" class="paper-btn" id="btn-mode-roam">✦ 操控大圣漫游</button>
+      </div>
+      <button type="button" class="paper-btn" id="btn-reset-cam" hidden>◎ 归位视角</button>
+      <button type="button" class="paper-btn" id="btn-sound">♪ 国风雅乐</button>
+    </div>
+  </div>
+
+  <!-- 仙气采集与章节提示纸笺 -->
+  <div class="paper-toast paper-card" id="paper-toast"></div>
+
+  <!-- 触屏虚拟方向摇杆 -->
+  <div class="touch-pad" id="touch-pad">
+    <div class="touch-knob" id="touch-knob"></div>
+  </div>
+
+  <!-- 底部模式自适应操作台 -->
+  <div class="bottom-dock">
+    <!-- 模式 A：一镜到底展卷进度轴 -->
+    <div class="film-bar paper-card" id="film-bar">
+      <button type="button" class="paper-btn" id="btn-play">⏸ 暂停</button>
+      <div class="timeline-wrap">
+        <div class="timeline-track">
+          <div class="timeline-fill" id="timeline-fill"></div>
+        </div>
+        <div class="chapter-dots" id="chapter-dots"></div>
+        <input type="range" id="timeline-scrubber" min="0" max="1000" value="0" aria-label="展卷时间轴">
+      </div>
+      <div class="time-readout" id="time-readout">0.0s / 40.0s</div>
+    </div>
+
+    <!-- 模式 B：自由操控大圣漫游台 -->
+    <div class="roam-bar paper-card" id="roam-bar" hidden>
+      <div class="roam-place" id="roam-place">花果山水帘洞 · 献桃灵猴</div>
+      <div class="roam-actions">
+        <button type="button" class="paper-btn" id="btn-salute">✦ 挥棒采气 (E)</button>
+        <button type="button" class="paper-btn" id="btn-reset-center">↺ 折纸重探</button>
+        <button type="button" class="paper-btn" id="btn-open-all">⊞ 全开九宫</button>
+        <button type="button" class="paper-btn" id="btn-overview">❖ 俯瞰全景</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 《通关文牒九宫图谱》宣纸折页 -->
+  <div class="atlas-backdrop" id="atlas-backdrop" hidden>
+    <div class="atlas-sheet paper-card" role="dialog" aria-label="通关文牒九宫图谱">
+      <div class="atlas-header">
+        <div>
+          <h2>西游通关文牒 · 九宫立体纸艺图谱</h2>
+          <div class="atlas-sub">方位按北上南下、西左东右排布 · 可一键跳转观览，或单独控制任一微缩世界折纸滑出/收合</div>
+        </div>
+        <button type="button" class="paper-btn" id="btn-close-atlas">收起文牒 ✕</button>
+      </div>
+      <div class="atlas-grid" id="atlas-grid"></div>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="./scene.js"></script>
+</body>
+</html>
