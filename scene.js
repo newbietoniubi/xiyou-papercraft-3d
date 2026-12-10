@@ -32,9 +32,9 @@ import {
   H_HERO, TILE_HALF, TILE_TOP_Y, TIMELINE, INTERACTION_SPOTS,
   buildSpiralPath, buildSchedule, createFilmCameraEvaluator, clamp, lerp, smoothstep,
 } from './grid-physics.js';
-import { buildGreatSageWukong, buildGoldenTrailAndSeals } from './wukong.js';
-import { PAL, buildAllNineWorlds } from './worlds.js';
-import { setupInteractiveExperience } from './interactive.js';
+import { buildGreatSageWukong, buildGoldenTrailAndSeals } from './wukong.js?v=2';
+import { PAL, buildAllNineWorlds } from './worlds.js?v=2';
+import { setupInteractiveExperience } from './interactive.js?v=2';
 
 const IS_CAPTURE = new URLSearchParams(location.search).has('capture');
 

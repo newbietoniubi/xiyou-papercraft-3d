@@ -11,7 +11,7 @@ import {
   TILE_SIZE, TILE_HALF, TILE_TOP_Y, SLIDE_TOP_Y, SAFE_INNER,
   WORLD_DEFS, INTERACTION_SPOTS, TileStackSolver, clamp, lerp, smoothstep,
 } from './grid-physics.js';
-import { buildGuardianSpirit } from './wukong.js';
+import { buildGuardianSpirit } from './wukong.js?v=2';
 
 const D = P2.draw2;
 
